@@ -236,7 +236,10 @@
         <section class="view" data-panel="vocabulary" hidden>
           <div class="vt-tools">
             <label>학생<select id="vt-student"></select></label>
-            <label>단어책<select id="vt-book"></select></label>
+            <div class="vt-book-field">
+              <span>단어책</span>
+              <button class="btn" id="vt-book" aria-haspopup="dialog" aria-controls="vt-dialog">교재 선택</button>
+            </div>
             <button class="btn" id="vt-assign">교재 배정</button>
             <button class="btn" id="open-vocab-dialog">＋ 새 단어책</button>
             <button class="btn primary" id="vt-add">＋ 시험 기록</button>

@@ -8,14 +8,20 @@ const vocabularyTests = (() => {
   const dialog = el('vt-dialog');
   const form = el('vt-form');
   const studentSelect = el('vt-student');
-  const bookSelect = el('vt-book');
+  const bookButton = el('vt-book');
+  let selectedBookId = '';
+  const catalog = [
+    ['능률보카', ['중등 기본', '중등 필수', '중등 심화']],
+    ['워드맥스', ['중등 기본', '중등 필수', '중등 심화']],
+    ['어휘끝', ['필수', '심화', '고교필수']]
+  ];
   const books = () => state.vocabularyBooks;
   const results = () => state.vocabularyResults;
   const assignments = () => state.vocabularyAssignments;
   const bookById = id => books().find(book => book.id === id);
   const studentById = id => students.find(student => String(student.id) === String(id));
   const selectedStudent = () => studentById(studentSelect.value);
-  const selectedBook = () => bookById(bookSelect.value);
+  const selectedBook = () => bookById(selectedBookId);
   const active = student => ['신규','재원'].includes(student.status);
   const termKey = term => term.trim().toLowerCase();
   const option = (value, label) => `<option value="${esc(value)}">${esc(label)}</option>`;
@@ -39,29 +45,33 @@ const vocabularyTests = (() => {
     ));
   }
 
-  function fillBooks(preferred = '') {
-    const student = selectedStudent();
-    const available = student ? books().filter(book => assigned(student, book)) : [];
-    const past = student ? books().filter(book => !available.includes(book) &&
-      results().some(r => r.studentId === student.id && r.bookId === book.id)) : [];
-    bookSelect.innerHTML = option('', available.length || past.length ? '전체 교재' : '교재를 배정해주세요') +
-      available.map(book => option(book.id, bookLabel(book))).join('') +
-      past.map(book => option(book.id, bookLabel(book) + ' · 이전 교재')).join('');
-    if (available.concat(past).some(book => book.id === preferred)) bookSelect.value = preferred;
-    else if (available.length === 1 && !past.length) bookSelect.value = available[0].id;
-    updateAddButton();
-    el('vt-assign').disabled = !student || !active(student);
+  function studentBooks(student) {
+    const available = books().filter(book => assigned(student, book));
+    const past = books().filter(book => !available.includes(book) &&
+      results().some(r => r.studentId === student.id && r.bookId === book.id));
+    return {available,past};
   }
 
-  function updateAddButton() {
+  function fillBooks(preferred) {
     const student = selectedStudent();
-    el('vt-add').disabled = !student || !active(student) ||
-      !books().some(book => (!bookSelect.value || book.id === bookSelect.value) && assigned(student,book));
+    const {available,past} = student ? studentBooks(student) : {available:[],past:[]};
+    const visible = [...available,...past];
+    selectedBookId = visible.some(book => book.id === preferred) ? preferred : '';
+    if (preferred === undefined && visible.length === 1) selectedBookId = visible[0].id;
+    const book = selectedBook();
+    const label = book ? bookLabel(book) + (past.includes(book) ? ' · 이전 교재' : '')
+      : visible.length ? '전체 교재' : '교재 선택';
+    bookButton.textContent = label;
+    bookButton.title = label;
+    bookButton.setAttribute('aria-label', '단어책 · ' + label);
+    bookButton.disabled = !student;
+    el('vt-assign').disabled = !student || !active(student);
+    el('vt-add').disabled = !student || !active(student) || !available.length || past.includes(book);
   }
 
   function render() {
     const previous = studentSelect.value;
-    const bookId = bookSelect.value;
+    const bookId = previous ? selectedBookId : undefined;
     const roster = students.filter(student => active(student) || results().some(r => r.studentId === student.id));
     studentSelect.innerHTML = option('', '학생 선택') + roster.map(s => option(s.id, studentLabel(s))).join('');
     const preferred = previous || String(state.selected);
@@ -73,7 +83,7 @@ const vocabularyTests = (() => {
   }
 
   function history() {
-    return results().filter(r => String(r.studentId) === studentSelect.value && (!bookSelect.value || r.bookId === bookSelect.value))
+    return results().filter(r => String(r.studentId) === studentSelect.value && (!selectedBookId || r.bookId === selectedBookId))
       .sort((a,b) => b.date.localeCompare(a.date));
   }
 
@@ -186,7 +196,7 @@ const vocabularyTests = (() => {
         wrongWords:r.wrong_words, reviewDate:r.review_date, sourceId:r.source_id
       }));
       render();
-      if (preferred) {
+      if (preferred !== undefined) {
         fillBooks(preferred);
         renderCalendar();
       }
@@ -254,7 +264,7 @@ const vocabularyTests = (() => {
     if (await persist(batch)) toast('기존 단어시험 기록을 가져왔습니다.');
     else status.textContent = '가져오기 실패 · 기존 기록은 이 브라우저에 보존했습니다.';
   };
-  el('vt-refresh').onclick = () => refresh(bookSelect.value);
+  el('vt-refresh').onclick = () => refresh(selectedBookId);
 
   function showForm(title, fields, submit, handler) {
     el('vt-heading').textContent = title;
@@ -278,27 +288,86 @@ const vocabularyTests = (() => {
     };
   }
 
-  function assignBook() {
+  function openBookPicker(preferredId) {
     const student = selectedStudent();
-    const choices = books().filter(book => !assigned(student, book));
-    showForm('교재 배정', `<strong>${esc(studentLabel(student))}</strong>
-      <label>기존 단어책<select name="book">${option('', '새 교재 이름 직접 입력')}${choices.map(book => option(book.id, bookLabel(book))).join('')}</select></label>
-      <label id="vt-title">교재명<input name="title" maxlength="60" placeholder="예: 워드마스터 중등 기본"></label>
-      <p class="vt-help">단어 목록 없이도 시험 범위와 오답을 입력할 수 있습니다.</p>`, '배정 저장', async data => {
-      const title = data.get('title').trim();
-      let book = bookById(data.get('book'));
-      if (!book && !title) return '단어책을 선택하거나 교재명을 입력해주세요.';
-      if (!book) book = books().find(b => termKey(b.title) === termKey(title));
-      if (book && assigned(student, book)) return '이미 배정된 교재입니다.';
-      if (!book) book = {id:'vb'+crypto.randomUUID(), title, words:[], level:studentGradeLabel(student), createdAt:now()};
+    if (!student || busy || !ready) return;
+    const {available,past} = studentBooks(student);
+    const canAssign = active(student);
+    const normalize = title => termKey(title).replace(/\s+/g,'');
+    const standard = new Set();
+    const choices = new Map();
+
+    function choice(book, label, existing = false) {
+      const key = String(choices.size);
+      choices.set(key,{book,existing});
+      const selected = existing && selectedBookId === (book?.id || '');
+      return `<button type="button" class="btn vt-choice" data-choice="${key}" aria-pressed="${selected}">
+        <span>${esc(label)}</span>${existing ? '' : '<small>배정</small>'}</button>`;
+    }
+
+    const current = available.concat(past);
+    const filters = current.length ? `<section><h3>내 교재</h3><div class="vt-choices">
+      ${choice(null,'전체 교재',true)}
+      ${current.map(book => choice(book,bookLabel(book)+(past.includes(book)?' · 이전 교재':''),true)).join('')}
+    </div></section>` : '';
+    const groups = canAssign ? catalog.map(([series,levels],index) => {
+      const buttons = levels.map((level,position) => {
+        const title = series+' '+level;
+        standard.add(normalize(title));
+        const id = 'vb-catalog-'+(index+1)+'-'+(position+1);
+        const book = available.find(b => normalize(b.title) === normalize(title)) ||
+          bookById(id) || books().find(b => normalize(b.title) === normalize(title)) ||
+          {id,title,level:level.startsWith('고교')?'고등':'중등',words:[],createdAt:now()};
+        return choice(book,title,available.includes(book));
+      });
+      return `<section><h3>${series}</h3><div class="vt-choices">${buttons.join('')}</div></section>`;
+    }).join('') : '';
+    const others = books().filter(b => !available.includes(b) && !standard.has(normalize(b.title)));
+    const custom = canAssign ? `
+      ${others.length ? `<section><h3>기타 등록 교재</h3><div class="vt-choices">
+        ${others.map(b => choice(b,bookLabel(b))).join('')}</div></section>` : ''}
+      <details><summary>교재명 직접 입력</summary>
+        <div class="vt-row"><input name="title" maxlength="60" aria-label="교재명" placeholder="교재명">
+        <button class="btn primary" type="submit">배정 저장</button></div>
+      </details>` : '';
+    el('vt-heading').textContent = '단어책 선택';
+    form.oninput = null;
+    form.innerHTML = `<strong>${esc(studentLabel(student))}</strong>
+      <p class="vt-help">${canAssign ? '‘배정’ 표시가 있는 책은 클릭하면 이 학생에게 바로 배정됩니다.' : '이전 시험 기록을 확인할 수 있습니다.'}</p>
+      ${filters}${groups}${custom}<p id="vt-error" role="alert"></p>`;
+
+    async function select(book,filterOnly = false) {
+      if (busy || !ready) return;
+      if (filterOnly || !book || assigned(student,book)) {
+        dialog.close();
+        fillBooks(book?.id || '');
+        renderCalendar();
+        return;
+      }
       const batch = {books:bookById(book.id) ? [] : [book], assignments:[assign(book,student)]};
-      if (!await persist(batch,book.id)) return '배정 저장 실패 · 연결을 확인하고 다시 시도하세요.';
-      toast('교재를 배정했습니다.');
-    });
-    const select = form.elements.book;
-    select.onchange = () => { el('vt-title').hidden = Boolean(select.value); };
-    if (choices.length) select.value = choices[0].id;
-    select.onchange();
+      if (!await persist(batch,book.id)) {
+        el('vt-error').textContent = '배정 저장 실패 · 연결을 확인하고 다시 시도하세요.';
+        return;
+      }
+      toast(student.name+' 학생에게 '+book.title+' 교재를 배정했습니다.');
+    }
+
+    for (const button of form.querySelectorAll('[data-choice]')) {
+      const {book,existing} = choices.get(button.dataset.choice);
+      button.onclick = () => select(book,existing);
+      if (book?.id === preferredId) button.autofocus = true;
+    }
+    form.onsubmit = event => {
+      event.preventDefault();
+      const title = form.elements.title?.value.trim();
+      if (!title) {
+        el('vt-error').textContent = '교재명을 입력해주세요.';
+        return;
+      }
+      const book = [...choices.values()].map(item => item.book).find(b => b && normalize(b.title) === normalize(title));
+      select(book || {id:'vb'+crypto.randomUUID(),title,level:studentGradeLabel(student),words:[],createdAt:now()});
+    };
+    dialog.showModal();
   }
 
   function examForm(source) {
@@ -401,7 +470,7 @@ const vocabularyTests = (() => {
       <button class="btn" type="button" id="vt-retest">점수를 기록하는 재시험</button>`,
       '복습 상태 저장', async data => {
         const review = {id:result.id, revision:result.revision, pending:data.getAll('word'), reviewDate:data.get('review')};
-        if (!await persist({review},bookSelect.value)) return '복습 상태를 저장하지 못했습니다. 최신 기록을 확인하세요.';
+        if (!await persist({review},selectedBookId)) return '복습 상태를 저장하지 못했습니다. 최신 기록을 확인하세요.';
       });
     el('vt-retest').onclick = () => {
       dialog.close();
@@ -454,11 +523,7 @@ const vocabularyTests = (() => {
     fillBooks();
     renderCalendar();
   };
-  bookSelect.onchange = () => {
-    updateAddButton();
-    renderCalendar();
-  };
-  el('vt-assign').onclick = assignBook;
+  bookButton.onclick = el('vt-assign').onclick = () => openBookPicker();
   el('vt-add').onclick = () => examForm();
   el('vt-close').onclick = () => dialog.close();
   el('vt-today').onclick = () => { day = now(); renderCalendar(); };
@@ -519,9 +584,7 @@ const vocabularyTests = (() => {
         renderCalendar();
       }
       if (selectedStudent() && !assigned(selectedStudent(),book) && active(selectedStudent())) {
-        assignBook();
-        form.elements.book.value = book.id;
-        form.elements.book.onchange();
+        openBookPicker(book.id);
       } else {
         el('vt-library').open = true;
         toast('단어책을 저장했습니다.');
